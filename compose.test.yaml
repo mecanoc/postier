@@ -1,0 +1,13 @@
+# Services of the integration tests: see make test-integration. Nothing here is kept.
+name: postier-test
+services:
+  postgres:
+    image: postgres:18-alpine
+    command: [postgres, -c, fsync=off, -c, max_connections=300]
+    environment: { POSTGRES_USER: postier, POSTGRES_PASSWORD: postier, POSTGRES_DB: postier }
+    ports: ["127.0.0.1:55432:5432"]
+    tmpfs: [/var/lib/postgresql]
+    healthcheck:
+      test: [CMD, pg_isready, -U, postier, -h, 127.0.0.1]
+      interval: 1s
+      retries: 60

@@ -1,0 +1,879 @@
+openapi: 3.0.3
+info:
+  title: Postier API
+  version: 1.0.0
+  license: { name: Apache-2.0, url: https://www.apache.org/licenses/LICENSE-2.0 }
+  description: |
+    Self-hosted transactional email. Errors are RFC 9457 problem documents.
+
+    Each recipient has its own delivery status. `delivered` means that the server of the
+    recipient accepted the message, not that somebody read it. An email sent through a relay
+    stops at `relayed`: what happens afterwards is only known by the relay.
+servers:
+  - url: /
+security:
+  - apiKey: []
+tags:
+  - name: emails
+    description: Send emails and follow them.
+  - name: templates
+    description: Versioned templates.
+  - name: domains
+    description: Sending domains, DKIM and DNS checks.
+  - name: relays
+    description: Outgoing SMTP relays.
+  - name: webhooks
+    description: Signed notifications of events.
+  - name: suppressions
+    description: Addresses Postier no longer writes to.
+  - name: api-keys
+    description: Access to this API.
+
+paths:
+  /v1/emails:
+    post:
+      operationId: sendEmail
+      tags: [emails]
+      summary: Send an email whose content is in the request
+      description: Requires the scope `send`. For content held by Postier, use `POST /v1/emails/from-template`.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/SendEmailRequest" } }
+      responses:
+        "202": { $ref: "#/components/responses/EmailAccepted" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    get:
+      operationId: listEmails
+      tags: [emails]
+      summary: List emails, newest first
+      description: Requires the scope `read`.
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/EmailStatus" } }
+        - { name: recipientStatus, in: query, schema: { $ref: "#/components/schemas/RecipientStatus" } }
+        - { name: domain, in: query, description: Sending domain., schema: { type: string } }
+        - { name: tag, in: query, description: "A `key:value` tag.", schema: { type: string } }
+        - { name: createdAfter, in: query, schema: { type: string, format: date-time } }
+        - { name: createdBefore, in: query, schema: { type: string, format: date-time } }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: One page of emails.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/EmailList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/emails/from-template:
+    post:
+      operationId: sendTemplateEmail
+      tags: [emails]
+      summary: Send an email rendered from a Postier template
+      description: Requires the scope `send`. The template is rendered before the answer, so a missing variable is refused here.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/SendTemplateEmailRequest" } }
+      responses:
+        "202": { $ref: "#/components/responses/EmailAccepted" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/emails/{emailId}:
+    parameters: [{ $ref: "#/components/parameters/EmailId" }]
+    get:
+      operationId: getEmail
+      tags: [emails]
+      summary: Get an email and the status of each recipient
+      description: Requires the scope `read`. Never returns the content.
+      responses:
+        "200": { $ref: "#/components/responses/EmailResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/emails/{emailId}/events:
+    parameters: [{ $ref: "#/components/parameters/EmailId" }]
+    get:
+      operationId: listEmailEvents
+      tags: [emails]
+      summary: List what happened to an email, oldest first
+      description: Requires the scope `read`.
+      responses:
+        "200":
+          description: Every event of the email.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/EventList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/emails/{emailId}/cancel:
+    parameters: [{ $ref: "#/components/parameters/EmailId" }]
+    post:
+      operationId: cancelEmail
+      tags: [emails]
+      summary: Cancel a scheduled email
+      description: Requires the scope `send`. Answers 409 once the email is no longer `scheduled`.
+      responses:
+        "200": { $ref: "#/components/responses/EmailResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+
+  /v1/templates:
+    get:
+      operationId: listTemplates
+      tags: [templates]
+      summary: List templates
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: One page of templates.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/TemplateList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/templates/{name}:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    get:
+      operationId: getTemplate
+      tags: [templates]
+      summary: Get the latest version of a template
+      responses:
+        "200": { $ref: "#/components/responses/TemplateResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    put:
+      operationId: putTemplate
+      tags: [templates]
+      summary: Create a template, or add a version to it
+      description: Requires the scope `admin`. A version never changes. The same content again adds no version.
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/TemplateSpec" } }
+      responses:
+        "200": { $ref: "#/components/responses/TemplateResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    delete:
+      operationId: deleteTemplate
+      tags: [templates]
+      summary: Delete a template and its versions
+      description: Requires the scope `admin`. Emails already accepted are still sent.
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/templates/{name}/versions/{version}:
+    parameters:
+      - { $ref: "#/components/parameters/Name" }
+      - { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      operationId: getTemplateVersion
+      tags: [templates]
+      summary: Get one version of a template
+      responses:
+        "200": { $ref: "#/components/responses/TemplateResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/templates/{name}/preview:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    post:
+      operationId: previewTemplate
+      tags: [templates]
+      summary: Render a template without sending it
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/PreviewRequest" } }
+      responses:
+        "200":
+          description: The rendered content.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/RenderedContent" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+
+  /v1/domains:
+    get:
+      operationId: listDomains
+      tags: [domains]
+      summary: List sending domains
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: One page of domains.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/DomainList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/domains/{domain}:
+    parameters: [{ $ref: "#/components/parameters/DomainPath" }]
+    get:
+      operationId: getDomain
+      tags: [domains]
+      summary: Get a domain, its DNS records and their state
+      responses:
+        "200": { $ref: "#/components/responses/DomainResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    put:
+      operationId: putDomain
+      tags: [domains]
+      summary: Create or update a sending domain
+      description: Requires the scope `admin`. The first call creates the DKIM key.
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/DomainSpec" } }
+      responses:
+        "200": { $ref: "#/components/responses/DomainResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    delete:
+      operationId: deleteDomain
+      tags: [domains]
+      summary: Delete a sending domain and its DKIM keys
+      description: Requires the scope `admin`. Answers 409 while emails of this domain are waiting.
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/domains/{domain}/verify:
+    parameters: [{ $ref: "#/components/parameters/DomainPath" }]
+    post:
+      operationId: verifyDomain
+      tags: [domains]
+      summary: Check the DNS records now
+      description: Requires the scope `admin`.
+      responses:
+        "200": { $ref: "#/components/responses/DomainResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/domains/{domain}/dkim/rotate:
+    parameters: [{ $ref: "#/components/parameters/DomainPath" }]
+    post:
+      operationId: rotateDomainDkim
+      tags: [domains]
+      summary: Create the next DKIM key
+      description: Requires the scope `admin`. The current key signs until the DNS record of the next one is found.
+      responses:
+        "200": { $ref: "#/components/responses/DomainResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+
+  /v1/relays:
+    get:
+      operationId: listRelays
+      tags: [relays]
+      summary: List relays
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: One page of relays.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/RelayList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/relays/{name}:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    get:
+      operationId: getRelay
+      tags: [relays]
+      summary: Get a relay
+      responses:
+        "200": { $ref: "#/components/responses/RelayResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    put:
+      operationId: putRelay
+      tags: [relays]
+      summary: Create or update a relay
+      description: Requires the scope `admin`. Without `password`, the stored one is kept.
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/RelaySpec" } }
+      responses:
+        "200": { $ref: "#/components/responses/RelayResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    delete:
+      operationId: deleteRelay
+      tags: [relays]
+      summary: Delete a relay
+      description: Requires the scope `admin`. Answers 409 while a domain uses it.
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+
+  /v1/webhooks:
+    get:
+      operationId: listWebhooks
+      tags: [webhooks]
+      summary: List webhooks
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: One page of webhooks.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/WebhookList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/webhooks/{name}:
+    parameters: [{ $ref: "#/components/parameters/Name" }]
+    get:
+      operationId: getWebhook
+      tags: [webhooks]
+      summary: Get a webhook
+      responses:
+        "200": { $ref: "#/components/responses/WebhookResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    put:
+      operationId: putWebhook
+      tags: [webhooks]
+      summary: Create or update a webhook
+      description: |
+        Requires the scope `admin`. Requests follow the Standard Webhooks specification
+        (`webhook-id`, `webhook-timestamp`, `webhook-signature`). Without `secret`, the stored one is kept.
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/WebhookSpec" } }
+      responses:
+        "200": { $ref: "#/components/responses/WebhookResponse" }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    delete:
+      operationId: deleteWebhook
+      tags: [webhooks]
+      summary: Delete a webhook
+      description: Requires the scope `admin`.
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+
+  /v1/suppressions:
+    get:
+      operationId: listSuppressions
+      tags: [suppressions]
+      summary: List suppressed addresses
+      description: Requires the scope `admin`.
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: One page of suppressions.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/SuppressionList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    post:
+      operationId: createSuppression
+      tags: [suppressions]
+      summary: Suppress an address
+      description: Requires the scope `admin`. Returns the existing entry when the address is already suppressed.
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/CreateSuppressionRequest" } }
+      responses:
+        "200":
+          description: The suppression.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/Suppression" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/suppressions/{suppressionId}:
+    parameters:
+      - { name: suppressionId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteSuppression
+      tags: [suppressions]
+      summary: Allow an address again
+      description: Requires the scope `admin`. The path holds an id, not the address, to keep addresses out of access logs.
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+
+  /v1/api-keys:
+    get:
+      operationId: listAPIKeys
+      tags: [api-keys]
+      summary: List API keys, without their value
+      description: Requires the scope `admin`.
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200":
+          description: One page of API keys.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/ApiKeyList" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+    post:
+      operationId: createAPIKey
+      tags: [api-keys]
+      summary: Create an API key
+      description: Requires the scope `admin`. The value is returned here and never again.
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/ApiKeySpec" } }
+      responses:
+        "201":
+          description: The key and its value.
+          content:
+            application/json: { schema: { $ref: "#/components/schemas/CreatedApiKey" } }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+  /v1/api-keys/{apiKeyId}:
+    parameters:
+      - { name: apiKeyId, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: revokeAPIKey
+      tags: [api-keys]
+      summary: Revoke an API key
+      description: Requires the scope `admin`.
+      responses:
+        "204": { description: Revoked. }
+        default: { $ref: "#/components/responses/ProblemResponse" }
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: "`Authorization: Bearer <API key>`"
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        The same key with the same request returns the first answer for 24 hours.
+        The same key with another request is refused with 422.
+      schema: { type: string, minLength: 1, maxLength: 255 }
+    EmailId:
+      { name: emailId, in: path, required: true, schema: { type: string, format: uuid } }
+    Name:
+      { name: name, in: path, required: true, schema: { $ref: "#/components/schemas/ResourceName" } }
+    DomainPath:
+      { name: domain, in: path, required: true, schema: { $ref: "#/components/schemas/DomainName" } }
+    Cursor:
+      { name: cursor, in: query, description: "`nextCursor` of the previous page.", schema: { type: string } }
+    Limit:
+      { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+
+  responses:
+    ProblemResponse:
+      description: The request failed.
+      content:
+        application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } }
+    EmailAccepted:
+      description: Stored. Postier now answers for this email.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/Email" } }
+    EmailResponse:
+      description: The email.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/Email" } }
+    TemplateResponse:
+      description: One version of the template.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/Template" } }
+    DomainResponse:
+      description: The domain.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/Domain" } }
+    RelayResponse:
+      description: The relay, without its password.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/Relay" } }
+    WebhookResponse:
+      description: The webhook, without its secret.
+      content:
+        application/json: { schema: { $ref: "#/components/schemas/Webhook" } }
+
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, description: "Stable identifier of the error, such as `urn:postier:problem:not-found`." }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        errors:
+          type: array
+          description: The fields at fault.
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string, description: JSON Pointer. }
+              message: { type: string }
+
+    ResourceName:
+      type: string
+      minLength: 1
+      maxLength: 63
+      pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+    DomainName:
+      type: string
+      maxLength: 253
+      pattern: "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+      example: example.com
+    ManagedBy:
+      type: string
+      enum: [api, kubernetes]
+      description: Only its owner can change a resource. The API answers 409 for a resource held by a custom resource.
+
+    Address:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 320, example: jane@example.com }
+        name: { type: string, maxLength: 255 }
+    Attachment:
+      type: object
+      required: [filename, contentType, content]
+      properties:
+        filename: { type: string, minLength: 1, maxLength: 255 }
+        contentType: { type: string, example: application/pdf }
+        content: { type: string, format: byte, description: Base64. }
+        contentId: { type: string, description: "Makes the attachment inline, for `cid:` links in the HTML." }
+    Envelope:
+      type: object
+      required: [from, to]
+      properties:
+        from: { $ref: "#/components/schemas/Address" }
+        to: { type: array, minItems: 1, maxItems: 50, items: { $ref: "#/components/schemas/Address" } }
+        cc: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Address" } }
+        bcc: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Address" } }
+        replyTo: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/Address" } }
+        headers:
+          type: object
+          description: Extra headers. Those Postier writes itself (From, To, DKIM-Signature...) are refused.
+          additionalProperties: { type: string }
+        attachments: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Attachment" } }
+        tags:
+          type: object
+          description: Free labels, returned in events and usable as filters. Put no personal data here.
+          maxProperties: 10
+          additionalProperties: { type: string, maxLength: 255 }
+        sendAt: { type: string, format: date-time, description: Not before this date. At most 30 days ahead. }
+    SendEmailRequest:
+      description: Needs `html`, `text` or both.
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [subject]
+          properties:
+            subject: { type: string, minLength: 1, maxLength: 998 }
+            html: { type: string }
+            text: { type: string }
+    SendTemplateEmailRequest:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [template]
+          properties:
+            template: { $ref: "#/components/schemas/TemplateRef" }
+            variables: { type: object, additionalProperties: true }
+    TemplateRef:
+      type: object
+      required: [name]
+      properties:
+        name: { $ref: "#/components/schemas/ResourceName" }
+        version: { type: integer, minimum: 1, description: The latest when absent. }
+        locale: { $ref: "#/components/schemas/Locale" }
+
+    EmailStatus:
+      type: string
+      enum: [scheduled, queued, processing, completed, canceled]
+      description: Progress of the email as a whole. `completed` means that every recipient has a final status, good or bad.
+    RecipientStatus:
+      type: string
+      enum: [pending, deferred, delivered, relayed, bounced, failed, suppressed, complained, canceled]
+      description: |
+        - `pending`: not tried yet
+        - `deferred`: refused for now, will be tried again
+        - `delivered`: accepted by the server of the recipient. A late bounce can still turn it into `bounced`
+        - `relayed`: accepted by the relay, nothing more is known
+        - `bounced`: refused for good by the server of the recipient
+        - `failed`: Postier gave up, or the relay refused
+        - `suppressed`: not sent, the address is on the suppression list
+        - `complained`: the recipient reported it as spam
+        - `canceled`: the email was canceled
+    Mode:
+      type: string
+      enum: [live, sandbox]
+      description: A `sandbox` email follows the same path but never leaves Postier.
+    Email:
+      type: object
+      required: [id, status, mode, from, subject, recipients, tags, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/EmailStatus" }
+        mode: { $ref: "#/components/schemas/Mode" }
+        messageId: { type: string, description: The Message-ID header. }
+        from: { $ref: "#/components/schemas/Address" }
+        subject: { type: string }
+        template: { $ref: "#/components/schemas/TemplateRef" }
+        recipients: { type: array, items: { $ref: "#/components/schemas/Recipient" } }
+        tags: { type: object, additionalProperties: { type: string } }
+        sendAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    Recipient:
+      type: object
+      required: [id, kind, address, status, attempts, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [to, cc, bcc] }
+        address: { $ref: "#/components/schemas/Address" }
+        status: { $ref: "#/components/schemas/RecipientStatus" }
+        attempts: { type: integer, minimum: 0 }
+        nextAttemptAt: { type: string, format: date-time }
+        lastResponse: { $ref: "#/components/schemas/SmtpResponse" }
+        updatedAt: { type: string, format: date-time }
+    SmtpResponse:
+      type: object
+      properties:
+        code: { type: integer, example: 550 }
+        enhancedCode: { type: string, example: 5.1.1 }
+        message: { type: string }
+        remoteHost: { type: string }
+    EmailList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Email" } }
+        nextCursor: { type: string }
+
+    EventType:
+      type: string
+      enum:
+        - email.queued
+        - email.canceled
+        - recipient.deferred
+        - recipient.delivered
+        - recipient.relayed
+        - recipient.bounced
+        - recipient.failed
+        - recipient.suppressed
+        - recipient.complained
+    Event:
+      type: object
+      description: Also the body of the webhooks.
+      required: [id, type, emailId, occurredAt, tags]
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/EventType" }
+        emailId: { type: string, format: uuid }
+        recipientId: { type: string, format: uuid }
+        recipient: { type: string, format: email }
+        occurredAt: { type: string, format: date-time }
+        response: { $ref: "#/components/schemas/SmtpResponse" }
+        tags: { type: object, additionalProperties: { type: string } }
+    EventList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Event" } }
+
+    Locale:
+      type: string
+      pattern: "^[a-z]{2,3}(-[A-Z]{2})?$"
+      example: fr-FR
+    TemplateContent:
+      type: object
+      description: Go template syntax. HTML output is escaped according to its context. Needs `html`, `text` or both.
+      required: [subject]
+      properties:
+        subject: { type: string, minLength: 1, maxLength: 998 }
+        html: { type: string }
+        text: { type: string }
+    TemplateSpec:
+      type: object
+      required: [defaultLocale, contents]
+      properties:
+        description: { type: string, maxLength: 1000 }
+        defaultLocale: { $ref: "#/components/schemas/Locale" }
+        contents:
+          type: object
+          description: "One content per locale. `fr-CA` falls back to `fr`, then to `defaultLocale`."
+          minProperties: 1
+          additionalProperties: { $ref: "#/components/schemas/TemplateContent" }
+        requiredVariables: { type: array, items: { type: string }, description: Sending without one of them is refused. }
+    Template:
+      allOf:
+        - $ref: "#/components/schemas/TemplateSpec"
+        - type: object
+          required: [name, version, managedBy, createdAt]
+          properties:
+            name: { $ref: "#/components/schemas/ResourceName" }
+            version: { type: integer, minimum: 1 }
+            managedBy: { $ref: "#/components/schemas/ManagedBy" }
+            createdAt: { type: string, format: date-time }
+    TemplateList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Template" } }
+        nextCursor: { type: string }
+    PreviewRequest:
+      type: object
+      properties:
+        version: { type: integer, minimum: 1 }
+        locale: { $ref: "#/components/schemas/Locale" }
+        variables: { type: object, additionalProperties: true }
+    RenderedContent:
+      type: object
+      required: [subject, locale]
+      properties:
+        locale: { $ref: "#/components/schemas/Locale" }
+        subject: { type: string }
+        html: { type: string }
+        text: { type: string }
+
+    Transport:
+      type: string
+      enum: [direct, relay]
+      description: "`direct` delivers to the mail servers of the recipients and tracks bounces. `relay` hands over to `relay`."
+    DomainSpec:
+      type: object
+      required: [transport]
+      properties:
+        transport: { $ref: "#/components/schemas/Transport" }
+        relay: { type: string, description: Name of a relay. Required with the transport `relay`. }
+        returnPathHost:
+          type: string
+          description: "Host of the bounce addresses. Defaults to `bounces.<domain>`. Its MX record points to Postier."
+    DnsRecord:
+      type: object
+      required: [purpose, type, name, value, state]
+      properties:
+        purpose: { type: string, enum: [dkim, spf, dmarc, returnPath] }
+        type: { type: string, enum: [TXT, MX, CNAME] }
+        name: { type: string }
+        value: { type: string, description: The value to publish. }
+        state: { type: string, enum: [pending, valid, invalid] }
+        detail: { type: string }
+    Domain:
+      allOf:
+        - $ref: "#/components/schemas/DomainSpec"
+        - type: object
+          required: [name, verified, dnsRecords, managedBy, createdAt]
+          properties:
+            name: { $ref: "#/components/schemas/DomainName" }
+            verified: { type: boolean, description: False blocks sending in `live` mode. Only DKIM is mandatory. }
+            dnsRecords: { type: array, items: { $ref: "#/components/schemas/DnsRecord" } }
+            lastCheckedAt: { type: string, format: date-time }
+            managedBy: { $ref: "#/components/schemas/ManagedBy" }
+            createdAt: { type: string, format: date-time }
+    DomainList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Domain" } }
+        nextCursor: { type: string }
+
+    RelaySettings:
+      type: object
+      required: [host, port, tls]
+      properties:
+        host: { type: string, minLength: 1, example: smtp.example.com }
+        port: { type: integer, minimum: 1, maximum: 65535, example: 587 }
+        tls:
+          type: string
+          enum: [starttls, implicit, none]
+          description: "`starttls` fails when the relay does not offer it. `none` is refused with a username."
+        username: { type: string }
+        maxConnections: { type: integer, minimum: 1, maximum: 100, default: 5 }
+    RelaySpec:
+      allOf:
+        - $ref: "#/components/schemas/RelaySettings"
+        - type: object
+          properties:
+            password: { type: string, format: password, writeOnly: true }
+    Relay:
+      allOf:
+        - $ref: "#/components/schemas/RelaySettings"
+        - type: object
+          required: [name, hasPassword, managedBy, createdAt]
+          properties:
+            name: { $ref: "#/components/schemas/ResourceName" }
+            hasPassword: { type: boolean }
+            managedBy: { $ref: "#/components/schemas/ManagedBy" }
+            createdAt: { type: string, format: date-time }
+    RelayList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Relay" } }
+        nextCursor: { type: string }
+
+    WebhookSettings:
+      type: object
+      required: [url, events]
+      properties:
+        url: { type: string, format: uri, example: https://app.example.com/hooks/postier }
+        events: { type: array, minItems: 1, items: { $ref: "#/components/schemas/EventType" } }
+        enabled: { type: boolean, default: true }
+    WebhookSpec:
+      allOf:
+        - $ref: "#/components/schemas/WebhookSettings"
+        - type: object
+          properties:
+            secret:
+              type: string
+              format: password
+              writeOnly: true
+              description: "`whsec_` followed by 24 to 64 random bytes in base64. Required on creation."
+    Webhook:
+      allOf:
+        - $ref: "#/components/schemas/WebhookSettings"
+        - type: object
+          required: [name, managedBy, createdAt]
+          properties:
+            name: { $ref: "#/components/schemas/ResourceName" }
+            managedBy: { $ref: "#/components/schemas/ManagedBy" }
+            createdAt: { type: string, format: date-time }
+    WebhookList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Webhook" } }
+        nextCursor: { type: string }
+
+    CreateSuppressionRequest:
+      type: object
+      required: [address]
+      properties:
+        address: { type: string, format: email, maxLength: 320 }
+    Suppression:
+      type: object
+      required: [id, address, reason, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        address: { type: string, format: email }
+        reason: { type: string, enum: [bounce, complaint, manual] }
+        emailId: { type: string, format: uuid, description: The email that caused it. }
+        createdAt: { type: string, format: date-time }
+    SuppressionList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Suppression" } }
+        nextCursor: { type: string }
+
+    ApiKeyScope:
+      type: string
+      enum: [send, read, admin, operator]
+      description: "`admin` includes `send` and `read`. `operator` is `admin` for the Kubernetes controller: what it writes is `managedBy: kubernetes`."
+    ApiKeySpec:
+      type: object
+      required: [name, scopes]
+      properties:
+        name: { $ref: "#/components/schemas/ResourceName" }
+        scopes: { type: array, minItems: 1, items: { $ref: "#/components/schemas/ApiKeyScope" } }
+        mode: { $ref: "#/components/schemas/Mode" }
+        allowedDomains:
+          type: array
+          description: Sending domains this key can use and read. All of them when empty.
+          items: { $ref: "#/components/schemas/DomainName" }
+        expiresAt: { type: string, format: date-time }
+    ApiKey:
+      allOf:
+        - $ref: "#/components/schemas/ApiKeySpec"
+        - type: object
+          required: [id, prefix, createdAt]
+          properties:
+            id: { type: string, format: uuid }
+            prefix: { type: string, description: First characters of the value, to recognise it. }
+            lastUsedAt: { type: string, format: date-time }
+            createdAt: { type: string, format: date-time }
+    CreatedApiKey:
+      allOf:
+        - $ref: "#/components/schemas/ApiKey"
+        - type: object
+          required: [value]
+          properties:
+            value: { type: string }
+    ApiKeyList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ApiKey" } }
+        nextCursor: { type: string }

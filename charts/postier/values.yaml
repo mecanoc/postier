@@ -1,0 +1,29 @@
+image:
+  repository: ghcr.io/mecanoc/postier
+  # Defaults to the version of the chart.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicas: 2
+
+database:
+  # Secret with the PostgreSQL URL. Required.
+  existingSecret: ""
+  key: DATABASE_URL
+
+# Other POSTIER_* variables, in the format of a container: see the wiki, page Configuration.
+env: []
+
+service:
+  type: ClusterIP
+  port: 80
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 256Mi }
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

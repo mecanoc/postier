@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.gen.go linguist-generated=true
+zz_generated.*.go linguist-generated=true
+charts/postier/crds/*.yaml linguist-generated=true
