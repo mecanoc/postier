@@ -1,6 +1,5 @@
 name: Feature
 description: Something Postier should do
-labels: [enhancement]
 body:
   - { type: textarea, id: need, attributes: { label: The need, description: What you cannot do today. }, validations: { required: true } }
   - { type: textarea, id: criteria, attributes: { label: How we know it is done } }
